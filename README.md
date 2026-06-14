@@ -1,3 +1,4 @@
+<img width="1634" height="962" alt="image" src="https://github.com/user-attachments/assets/11c12e02-b25f-4a80-8b2b-08046ce76b5a" />
 # Constraint-Driven Cognitive Field (CDCF)
 
 A production-grade cellular AI architecture where intelligence emerges from **field dynamics** — not fixed agents, not rigid orchestration, not a single model.
