@@ -1,0 +1,202 @@
+# CDCF Kubernetes Deployment
+# ===========================
+# Deploys CDCF as a set of microservice pods.
+# Each cognitive layer runs in its own pod for isolation and scalability.
+#
+# Apply with: kubectl apply -f deployment/k8s.yaml
+
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: cdcf
+  labels:
+    app: cdcf
+
+---
+# ── ConfigMap ─────────────────────────────────────────────────────────────────
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: cdcf-config
+  namespace: cdcf
+data:
+  CDCF_MAX_TRAJECTORIES: "6"
+  CDCF_MAX_ITERATIONS: "5"
+  CDCF_CONVERGENCE_THRESHOLD: "0.80"
+  CDCF_POOL_SIZE: "6"
+  CDCF_EVOLUTION_INTERVAL: "10"
+  CDCF_LOG_LEVEL: "INFO"
+  CDCF_ENABLE_TRACING: "true"
+
+---
+# ── CDCF API Deployment ───────────────────────────────────────────────────────
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cdcf-api
+  namespace: cdcf
+  labels:
+    app: cdcf
+    component: api
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: cdcf
+      component: api
+  template:
+    metadata:
+      labels:
+        app: cdcf
+        component: api
+    spec:
+      containers:
+        - name: cdcf-api
+          image: cdcf:latest
+          command: ["python", "main.py", "--api"]
+          ports:
+            - containerPort: 8000
+          envFrom:
+            - configMapRef:
+                name: cdcf-config
+          resources:
+            requests:
+              memory: "512Mi"
+              cpu: "250m"
+            limits:
+              memory: "2Gi"
+              cpu: "1000m"
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 10
+            periodSeconds: 15
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          volumeMounts:
+            - name: memory-store
+              mountPath: /app/memory_store
+            - name: traces
+              mountPath: /app/traces
+      volumes:
+        - name: memory-store
+          persistentVolumeClaim:
+            claimName: cdcf-memory-pvc
+        - name: traces
+          emptyDir: {}
+
+---
+# ── CDCF API Service ──────────────────────────────────────────────────────────
+apiVersion: v1
+kind: Service
+metadata:
+  name: cdcf-api-svc
+  namespace: cdcf
+spec:
+  selector:
+    app: cdcf
+    component: api
+  ports:
+    - name: http
+      port: 80
+      targetPort: 8000
+  type: ClusterIP
+
+---
+# ── CDCF API Ingress ──────────────────────────────────────────────────────────
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: cdcf-ingress
+  namespace: cdcf
+  annotations:
+    nginx.ingress.kubernetes.io/rewrite-target: /
+spec:
+  rules:
+    - host: cdcf.local
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: cdcf-api-svc
+                port:
+                  number: 80
+
+---
+# ── Memory Store PVC ──────────────────────────────────────────────────────────
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: cdcf-memory-pvc
+  namespace: cdcf
+spec:
+  accessModes:
+    - ReadWriteMany
+  resources:
+    requests:
+      storage: 5Gi
+
+---
+# ── Evolution Worker (CronJob) ────────────────────────────────────────────────
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: cdcf-evolution
+  namespace: cdcf
+spec:
+  schedule: "*/15 * * * *"   # every 15 minutes
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          containers:
+            - name: evolution-worker
+              image: cdcf:latest
+              command: ["python", "main.py", "--evolve"]
+              envFrom:
+                - configMapRef:
+                    name: cdcf-config
+              resources:
+                requests:
+                  memory: "256Mi"
+                  cpu: "100m"
+                limits:
+                  memory: "512Mi"
+                  cpu: "500m"
+          restartPolicy: OnFailure
+
+---
+# ── HorizontalPodAutoscaler ───────────────────────────────────────────────────
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: cdcf-api-hpa
+  namespace: cdcf
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: cdcf-api
+  minReplicas: 1
+  maxReplicas: 10
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70
+    - type: Resource
+      resource:
+        name: memory
+        target:
+          type: Utilization
+          averageUtilization: 80
